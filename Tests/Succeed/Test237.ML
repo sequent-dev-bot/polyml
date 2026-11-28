@@ -74,7 +74,10 @@ local
             while List.exists T.isActive threads do OS.Process.sleep(Time.fromMilliseconds 1)
         end
 
-    fun finish () = (M.lock lock; stop := true; C.signal changed; M.unlock lock)
+    fun finish () =
+        (M.lock lock; stop := true; C.signal changed; M.unlock lock;
+         while T.isActive parentThread do
+             OS.Process.sleep(Time.fromMilliseconds 1))
 in
     val () =
         (M.lock lock;

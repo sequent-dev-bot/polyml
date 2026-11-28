@@ -493,6 +493,7 @@ Statistics::~Statistics()
 #ifndef _WIN32
 void Statistics::DetachAfterFork(void)
 {
+    accessLock.ResetAfterFork();
     if (mapFileName == 0) return;
 
     // Keep child updates and shutdown away from the parent's exported file.
