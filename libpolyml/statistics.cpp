@@ -490,6 +490,36 @@ Statistics::~Statistics()
         free(statMemory);
 }
 
+#ifndef _WIN32
+void Statistics::DetachAfterFork(void)
+{
+    if (mapFileName == 0) return;
+
+    // Keep child updates and shutdown away from the parent's exported file.
+    unsigned char *local = (unsigned char*)malloc(memSize);
+    if (local)
+    {
+        memcpy(local, statMemory, memSize);
+        newPtr = local + (newPtr - statMemory);
+        for (unsigned i = 0; i < N_PS_INTS; ++i)
+            if (counterAddrs[i]) counterAddrs[i] = local + (counterAddrs[i] - statMemory);
+        for (unsigned i = 0; i < N_PS_TIMES; ++i)
+        {
+            if (timeAddrs[i].secAddr) timeAddrs[i].secAddr = local + (timeAddrs[i].secAddr - statMemory);
+            if (timeAddrs[i].usecAddr) timeAddrs[i].usecAddr = local + (timeAddrs[i].usecAddr - statMemory);
+        }
+        for (unsigned i = 0; i < N_PS_USER; ++i)
+            if (userAddrs[i]) userAddrs[i] = local + (userAddrs[i] - statMemory);
+    }
+    munmap(statMemory, memSize);
+    close(mapFd);
+    free(mapFileName);
+    mapFd = -1;
+    mapFileName = 0;
+    statMemory = local;
+}
+#endif
+
 // Counters.  These are used for thread state so need interlocks
 void Statistics::incCount(int which)
 {

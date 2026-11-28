@@ -94,6 +94,15 @@ PLock::~PLock()
 #endif
 }
 
+#if (!defined(_WIN32))
+void PLock::ResetAfterFork(void)
+{
+    pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+    lock = fresh;
+    lockCount = 0;
+}
+#endif
+
 void PLock::Lock(void)
 {
     if (debugOptions & DEBUG_CONTENTION)
@@ -156,6 +165,15 @@ PCondVar::~PCondVar()
     pthread_cond_destroy(&cond);
 #endif
 }
+
+#if (!defined(_WIN32))
+void PCondVar::ResetAfterFork(void)
+{
+    // Destroying the inherited condition can wait for vanished threads.
+    pthread_cond_t fresh = PTHREAD_COND_INITIALIZER;
+    cond = fresh;
+}
+#endif
 
 // Wait indefinitely.  Drops the lock and reaquires it.
 void PCondVar::Wait(PLock *pLock)

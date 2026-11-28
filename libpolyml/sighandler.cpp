@@ -503,6 +503,7 @@ public:
 
 #if (!defined(_WIN32))
     SigHandler() { threadRunning = false; }
+    virtual void ForkChild(void);
     pthread_t detectionThreadId;
     bool      threadRunning;
 #endif
@@ -687,11 +688,24 @@ void SigHandler::Init(void)
 void SigHandler::Stop(void)
 {
 #if (!defined(_WIN32))
-    terminate = true;
-    waitSema->Signal();
-    pthread_join(detectionThreadId, NULL);
+    if (threadRunning)
+    {
+        terminate = true;
+        waitSema->Signal();
+        pthread_join(detectionThreadId, NULL);
+    }
 #endif
 }
+
+#if (!defined(_WIN32))
+void SigHandler::ForkChild(void)
+{
+    // The parent's detector did not survive and a named semaphore may
+    // still be shared with it.
+    threadRunning = false;
+    waitSema = 0;
+}
+#endif
 
 void SigHandler::GarbageCollect(ScanAddress *process)
 {

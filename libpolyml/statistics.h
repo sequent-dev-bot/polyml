@@ -113,6 +113,9 @@ public:
 
 private:
     friend class Processes;
+#ifndef _WIN32
+    void DetachAfterFork(void);
+#endif
     PLock accessLock;
 #ifdef _WIN32
     // File mapping handle

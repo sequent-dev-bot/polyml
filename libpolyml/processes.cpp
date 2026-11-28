@@ -189,7 +189,9 @@ public:
     virtual void Init(void);
     virtual void Stop(void);
     virtual void GarbageCollect(ScanAddress *process);
-    virtual void ForkChild(void) { singleThreaded = true; threadRequest = 0; }
+#if (!defined(_WIN32))
+    virtual void ForkChild(void);
+#endif
 public:
     void BroadcastInterrupt(void);
     void BeginRootThread(PolyObject *rootFunction);
@@ -327,6 +329,13 @@ public:
 #endif
 
     TaskData *sigTask;  // Pointer to current signal task.
+
+private:
+    NORETURNFN(void RunCoordinator(void));
+#if (!defined(_WIN32))
+    bool StartForkChildCoordinator(void);
+    static void *ForkChildCoordinator(void *);
+#endif
 };
 
 // Global process data.
@@ -956,6 +965,41 @@ void Processes::MakeRootRequest(TaskData *taskData, MainThreadRequest *request)
 }
 
 #if (!defined(_WIN32))
+void Processes::ForkChild(void)
+{
+    singleThreaded = true;
+    sigTask = 0;
+    threadRequest = 0;
+    exitRequest = false;
+    exitResult = 0;
+    initialThreadWait.ResetAfterFork();
+    mlThreadWait.ResetAfterFork();
+    forkWait.ResetAfterFork();
+    globalStats.DetachAfterFork();
+
+    TaskData *current = GetTaskDataForThread();
+    current->threadId = pthread_self();
+    current->foreignThread = false;
+    current->runningProfileTimer = false;
+    for (std::vector<TaskData*>::iterator i = taskArray.begin(); i != taskArray.end(); ++i)
+    {
+        TaskData *p = *i;
+        if (p == 0 || p == current) continue;
+        // Foreign callbacks can be registered while still waiting to enter ML.
+        if (p->threadObject)
+            *(TaskData**)(p->threadObject->threadRef.AsObjPtr()) = 0;
+        p->threadLock.ResetAfterFork();
+        delete p;
+        *i = 0;
+    }
+    globalStats.setCount(PSC_THREADS, 1);
+    globalStats.setCount(PSC_THREADS_IN_ML, 1);
+    globalStats.setCount(PSC_THREADS_WAIT_IO, 0);
+    globalStats.setCount(PSC_THREADS_WAIT_MUTEX, 0);
+    globalStats.setCount(PSC_THREADS_WAIT_CONDVAR, 0);
+    globalStats.setCount(PSC_THREADS_WAIT_SIGNAL, 0);
+}
+
 int Processes::ForkProcess(TaskData *taskData)
 {
     schedLock.Lock();
@@ -983,6 +1027,12 @@ int Processes::ForkProcess(TaskData *taskData)
         forkWait.Wait(&schedLock);
     }
 
+    // Keep the fork barrier up while acquiring the locks in the same order
+    // as WaitForSignal.
+    schedLock.Unlock();
+    LockSignalsForFork();
+    schedLock.Lock();
+
     // I/O threads can update statistics even after releasing the ML heap.
     // The calling pthread must own these locks so both fork branches can unlock.
     // A first foreign callback can allocate its stack before entering the heap.
@@ -992,10 +1042,8 @@ int Processes::ForkProcess(TaskData *taskData)
     globalStats.accessLock.Lock();
     // Idle GC workers can still wake on outstanding semaphore signals.
     gpTaskFarm->workLock.Lock();
-    LockSignalsForFork();
     int pid = ::fork();
     int forkError = errno;
-    UnlockSignalsAfterFork();
     gpTaskFarm->workLock.Unlock();
     globalStats.accessLock.Unlock();
     gMem.spaceTreeLock.Unlock();
@@ -1004,6 +1052,7 @@ int Processes::ForkProcess(TaskData *taskData)
     forkInProgress = false;
     if (pid != 0) mlThreadWait.Signal();
     schedLock.Unlock();
+    UnlockSignalsAfterFork();
 
     if (pid == 0) ForkChildModules();
     ThreadUseMLMemory(taskData);
@@ -1362,7 +1411,6 @@ static DWORD WINAPI NewThreadFunction(void *parameter)
 // on the inital thread.
 void Processes::BeginRootThread(PolyObject *rootFunction)
 {
-    int exitLoopCount = 100; // Maximum 100 * 400 ms.
     if (taskArray.size() < 1) {
         try {
             taskArray.push_back(0);
@@ -1434,6 +1482,13 @@ void Processes::BeginRootThread(PolyObject *rootFunction)
         ::Exit("Unable to create the initial thread - insufficient memory");
     }
 
+    RunCoordinator();
+}
+
+// The caller holds schedLock.
+void Processes::RunCoordinator(void)
+{
+    int exitLoopCount = 100; // Maximum 100 * 400 ms.
     // Wait until the threads terminate or make a request.
     // We only release schedLock while waiting.
     while (1)
@@ -1567,12 +1622,45 @@ void Processes::BeginRootThread(PolyObject *rootFunction)
     finish(exitResult); // Close everything down and exit.
 }
 
+#if (!defined(_WIN32))
+void *Processes::ForkChildCoordinator(void *)
+{
+#ifdef HAVE_PTHREAD_JIT_WRITE_PROTECT_NP
+    pthread_jit_write_protect_np(false);
+#endif
+    installSignalStack();
+    processesModule.schedLock.Lock();
+    processesModule.RunCoordinator();
+}
+
+bool Processes::StartForkChildCoordinator(void)
+{
+    PLocker lock(&schedLock);
+    pthread_attr_t attrs;
+    if (pthread_attr_init(&attrs) != 0) return false;
+    pthread_t coordinator;
+    // GC and saved-state operations need more than a small default pthread stack.
+    bool started =
+        pthread_attr_setstacksize(&attrs, 8 * 1024 * 1024) == 0 &&
+        pthread_attr_setdetachstate(&attrs, PTHREAD_CREATE_DETACHED) == 0 &&
+        pthread_create(&coordinator, &attrs, ForkChildCoordinator, 0) == 0;
+    pthread_attr_destroy(&attrs);
+    if (started) singleThreaded = false;
+    return started;
+}
+#endif
+
 // Create a new thread.  Returns the ML thread identifier object if it succeeds.
 // May raise an exception.
 Handle Processes::ForkThread(TaskData *taskData, Handle threadFunction, PolyWord flags, PolyWord stacksize)
 {
+#if (!defined(_WIN32))
+    if (singleThreaded && ! StartForkChildCoordinator())
+        raise_exception_string(taskData, EXC_thread, "Unable to start the fork child coordinator");
+#else
     if (singleThreaded)
         raise_exception_string(taskData, EXC_thread, "Threads not available");
+#endif
 
     try {
         // Create a taskData object for the new thread
@@ -1810,9 +1898,9 @@ void Processes::RequestProcessExit(int n)
     if (singleThreaded)
         finish(n);
 
+    PLocker lock(&schedLock); // Lock so we know the main thread is waiting
     exitResult = n;
     exitRequest = true;
-    PLocker lock(&schedLock); // Lock so we know the main thread is waiting
     initialThreadWait.Signal(); // Wake it if it's sleeping.
 }
 
