@@ -820,7 +820,7 @@ void Processes::BroadcastInterrupt(void)
     for (std::vector<TaskData*>::iterator i = taskArray.begin(); i != taskArray.end(); i++)
     {
         TaskData *p = *i;
-        if (p)
+        if (p && p->threadObject)
         {
             POLYUNSIGNED attrs = ThreadAttrs(p);
             if (attrs & PFLAG_BROADCAST)
@@ -840,7 +840,8 @@ void Processes::MakeRequest(TaskData *p, ThreadRequests request)
         p->InterruptCode();
         p->threadLock.Signal();
         // Set the value in the ML object as well so the ML code can see it
-        p->threadObject->requestCopy = TAGGED(request);
+        if (p->threadObject)
+            p->threadObject->requestCopy = TAGGED(request);
     }
 }
 
@@ -1337,20 +1338,25 @@ TaskData *Processes::CreateNewTaskData()
         {
             taskArray[thrdIndex] = taskData;
         }
+        globalStats.incCount(PSC_THREADS);
         ThreadUseMLMemoryWithSchedLock(taskData);
     }
 
     // Make a thread reference to point to this taskData object.
     Handle threadRef = MakeVolatileWord(taskData, taskData);
-    // Make a thread object.  Since it's in the thread table it can't be garbage collected.
-    taskData->threadObject = (ThreadObject*)alloc(taskData, sizeof(ThreadObject)/sizeof(PolyWord), F_MUTABLE_BIT);
-    taskData->threadObject->threadRef = threadRef->Word();
-    taskData->threadObject->flags = TAGGED(PFLAG_SYNCH);
-    taskData->threadObject->threadLocal = TAGGED(0); // Empty thread-local store
-    taskData->threadObject->requestCopy = TAGGED(0); // Cleared interrupt state
-    taskData->threadObject->mlStackSize = TAGGED(0); // Unlimited stack size
-    for (unsigned i = 0; i < sizeof(taskData->threadObject->debuggerSlots)/sizeof(PolyWord); i++)
-        taskData->threadObject->debuggerSlots[i] = TAGGED(0);
+    ThreadObject *threadObject = (ThreadObject*)alloc(taskData, sizeof(ThreadObject)/sizeof(PolyWord), F_MUTABLE_BIT);
+    threadObject->threadRef = threadRef->Word();
+    threadObject->flags = TAGGED(PFLAG_SYNCH);
+    threadObject->threadLocal = TAGGED(0); // Empty thread-local store
+    threadObject->mlStackSize = TAGGED(0); // Unlimited stack size
+    for (unsigned i = 0; i < sizeof(threadObject->debuggerSlots)/sizeof(PolyWord); i++)
+        threadObject->debuggerSlots[i] = TAGGED(0);
+    {
+        // Shutdown may have requested a kill while we allocated the object.
+        PLocker lock(&schedLock);
+        threadObject->requestCopy = TAGGED(taskData->requests);
+        taskData->threadObject = threadObject;
+    }
 
 #if (!defined(_WIN32))
     initThreadSignals(taskData);
@@ -1358,8 +1364,6 @@ TaskData *Processes::CreateNewTaskData()
 #else
     TlsSetValue(tlsId, taskData);
 #endif
-    globalStats.incCount(PSC_THREADS);
-
     taskData->saveVec.init();
     taskData->PostRTSCall();
     return taskData;
@@ -1533,7 +1537,8 @@ void Processes::RunCoordinator(void)
                     WaitForSingleObject(p->threadHandle, INFINITE);
 #endif
                     // The thread ref is no longer valid.
-                    *(TaskData**)(p->threadObject->threadRef.AsObjPtr()) = 0;
+                    if (p->threadObject)
+                        *(TaskData**)(p->threadObject->threadRef.AsObjPtr()) = 0;
                     delete(p); // Delete the task Data
                     *i = 0;
                     globalStats.decCount(PSC_THREADS);

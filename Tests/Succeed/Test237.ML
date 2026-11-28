@@ -9,7 +9,7 @@ local
     structure C = Thread.ConditionVar
     structure P = Posix.Process
 
-    fun checkChild run =
+    fun checkWithin seconds run =
         case P.fork() of
             NONE =>
                 ((run(); OS.Process.exit OS.Process.success)
@@ -19,7 +19,7 @@ local
         |   SOME pid =>
                 let
                     val child = P.W_CHILD pid
-                    val deadline = Time.+(Time.now(), Time.fromSeconds 20)
+                    val deadline = Time.+(Time.now(), Time.fromSeconds seconds)
                     fun wait () =
                         case P.waitpid_nh(child, []) of
                             SOME (_, P.W_EXITED) => ()
@@ -35,6 +35,8 @@ local
                     wait()
                 end
 
+    val checkChild = checkWithin 20
+
     val lock = M.mutex()
     val changed = C.conditionVar()
     val ready = ref false
@@ -44,7 +46,7 @@ local
          while not (!stop) do C.wait(changed, lock);
          M.unlock lock), [])
 
-    fun threadedChild () =
+    fun threadedChild nested () =
         let
             val () = if T.isActive parentThread then raise Fail "parent thread survived fork" else ()
             val () = if T.isActive(T.self()) then () else raise Fail "fork caller lost its identity"
@@ -72,6 +74,7 @@ local
             while !finished <> length threads do C.wait(change, mutex);
             M.unlock mutex;
             while List.exists T.isActive threads do OS.Process.sleep(Time.fromMilliseconds 1);
+            if nested then checkWithin 10 (threadedChild false) else ();
             M.lock mutex;
             started := 0;
             collect := false;
@@ -124,7 +127,7 @@ in
         (M.lock lock;
          while not (!ready) do C.wait(changed, lock);
          M.unlock lock;
-         (checkChild PolyML.fullGC; checkChild T.exit; checkChild threadedChild;
+         (checkChild PolyML.fullGC; checkChild T.exit; checkChild (threadedChild true);
           Option.app (checkChild o foreignChild) (pthreadSymbols()))
              handle e => (finish(); raise e);
          finish())
