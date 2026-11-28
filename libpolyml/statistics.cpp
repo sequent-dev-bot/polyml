@@ -494,8 +494,18 @@ Statistics::~Statistics()
 void Statistics::DetachAfterFork(void)
 {
     accessLock.ResetAfterFork();
-    if (mapFileName == 0) return;
+    if (mapFileName != 0) DetachExportedStats();
+    gettimeofday(&startTime, NULL);
+    const struct timeval zero = {0, 0};
+    gcRealTime = zero;
+    copyGCTimes(zero, zero, zero);
+    setTimeValue(PST_NONGC_UTIME, 0, 0);
+    setTimeValue(PST_NONGC_STIME, 0, 0);
+    setTimeValue(PST_NONGC_RTIME, 0, 0);
+}
 
+void Statistics::DetachExportedStats(void)
+{
     // Keep child updates and shutdown away from the parent's exported file.
     unsigned char *local = (unsigned char*)malloc(memSize);
     if (local)

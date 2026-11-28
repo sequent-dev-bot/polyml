@@ -859,9 +859,14 @@ void Processes::ThreadExit(TaskData *taskData)
     pthread_setspecific(tlsId, 0);
 #endif
 
-    if (singleThreaded) finish(0);
-
     schedLock.Lock();
+    if (singleThreaded)
+    {
+        exitRequest = true;
+        schedLock.Unlock();
+        finish(0);
+    }
+
     ThreadReleaseMLMemoryWithSchedLock(taskData); // Allow a GC if it was waiting for us.
     taskData->threadExited = true;
     initialThreadWait.Signal(); // Tell it we've finished.
@@ -931,6 +936,7 @@ void Processes::ThreadReleaseMLMemoryWithSchedLock(TaskData *taskData)
 // Make a request to the root thread.
 void Processes::MakeRootRequest(TaskData *taskData, MainThreadRequest *request)
 {
+    PLocker locker(&schedLock);
     if (singleThreaded)
     {
         mainThreadPhase = request->mtp;
@@ -943,8 +949,6 @@ void Processes::MakeRootRequest(TaskData *taskData, MainThreadRequest *request)
     }
     else
     {
-        PLocker locker(&schedLock);
-
         // Wait for any other requests. 
         while (threadRequest != 0 || forkInProgress)
         {
@@ -1123,7 +1127,6 @@ PolyWord *Processes::FindAllocationSpace(TaskData *taskData, POLYUNSIGNED words,
             // It's possible that another thread has requested a GC in which case
             // we will have memory when that happens.  We don't want to start
             // another GC.
-            if (! singleThreaded)
             {
                 PLocker locker(&schedLock);
                 if (threadRequest != 0)
@@ -1307,6 +1310,13 @@ TaskData *Processes::CreateNewTaskData()
 
     {
         PLocker lock(&schedLock);
+#if (!defined(_WIN32))
+        if (singleThreaded && ! StartForkChildCoordinator())
+        {
+            delete taskData;
+            throw MemoryException();
+        }
+#endif
         // See if there's a spare entry in the array.
         for (thrdIndex = 0;
                 thrdIndex < taskArray.size() && taskArray[thrdIndex] != 0;
@@ -1635,7 +1645,8 @@ void *Processes::ForkChildCoordinator(void *)
 
 bool Processes::StartForkChildCoordinator(void)
 {
-    PLocker lock(&schedLock);
+    // The caller holds schedLock, including when admitting a foreign callback.
+    if (exitRequest) return false;
     pthread_attr_t attrs;
     if (pthread_attr_init(&attrs) != 0) return false;
     pthread_t coordinator;
@@ -1654,10 +1665,7 @@ bool Processes::StartForkChildCoordinator(void)
 // May raise an exception.
 Handle Processes::ForkThread(TaskData *taskData, Handle threadFunction, PolyWord flags, PolyWord stacksize)
 {
-#if (!defined(_WIN32))
-    if (singleThreaded && ! StartForkChildCoordinator())
-        raise_exception_string(taskData, EXC_thread, "Unable to start the fork child coordinator");
-#else
+#if (defined(_WIN32))
     if (singleThreaded)
         raise_exception_string(taskData, EXC_thread, "Threads not available");
 #endif
@@ -1688,6 +1696,15 @@ Handle Processes::ForkThread(TaskData *taskData, Handle threadFunction, PolyWord
             // Raise an exception although the thread may exit before we get there.
             raise_exception_string(taskData, EXC_thread, "Thread is exiting");
         }
+
+#if (!defined(_WIN32))
+        if (singleThreaded && ! StartForkChildCoordinator())
+        {
+            delete newTaskData;
+            schedLock.Unlock();
+            raise_exception_string(taskData, EXC_thread, "Unable to start the fork child coordinator");
+        }
+#endif
 
         // See if there's a spare entry in the array.
         for (thrdIndex = 0;
@@ -1895,13 +1912,18 @@ void Processes::TestAnyEvents(TaskData *taskData)
 // a call to OS.Process.exit but on Windows it can be called from the GUI thread.
 void Processes::RequestProcessExit(int n)
 {
+    schedLock.Lock();
     if (singleThreaded)
+    {
+        exitRequest = true;
+        schedLock.Unlock();
         finish(n);
+    }
 
-    PLocker lock(&schedLock); // Lock so we know the main thread is waiting
     exitResult = n;
     exitRequest = true;
     initialThreadWait.Signal(); // Wake it if it's sleeping.
+    schedLock.Unlock();
 }
 
 #if !defined(HAVE_WINDOWS_H)
