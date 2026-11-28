@@ -52,6 +52,9 @@ public:
     void Lock(void); // Lock the mutex
     void Unlock(void); // Unlock the mutex
     bool Trylock(void); // Try to lock the mutex - returns true if succeeded
+#if (!defined(_WIN32))
+    void ResetAfterFork(void);
+#endif
 
 private:
 #if (!defined(_WIN32))
@@ -95,6 +98,9 @@ public:
     bool WaitFor(PLock *pLock, unsigned milliseconds);
     // N.B.  Signal MUST be called only with the lock held.
     void Signal(void); // Wake up the waiting thread.
+#if (!defined(_WIN32))
+    void ResetAfterFork(void);
+#endif
 private:
 #if (!defined(_WIN32))
     pthread_cond_t cond;

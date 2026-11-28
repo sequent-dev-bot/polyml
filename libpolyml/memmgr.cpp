@@ -1446,11 +1446,11 @@ bool MemMgr::DeleteStackSpace(StackSpace *space)
         {
             globalStats.decSize(PSS_STACK_SPACE, space->spaceSize() * sizeof(PolyWord));
             stackSpaceTotal -= space->spaceSize();
+            if (debugOptions & DEBUG_MEMMGR)
+                Log("MMGR: Deleted stack space %p at %p size %zu\n", space, space->bottom, space->spaceSize());
             RemoveTree(space);
             delete space;
             sSpaces.erase(i);
-            if (debugOptions & DEBUG_MEMMGR)
-                Log("MMGR: Deleted stack space %p at %p size %zu\n", space, space->bottom, space->spaceSize());
             return true;
         }
     }

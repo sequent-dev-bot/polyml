@@ -490,6 +490,47 @@ Statistics::~Statistics()
         free(statMemory);
 }
 
+#ifndef _WIN32
+void Statistics::DetachAfterFork(void)
+{
+    accessLock.ResetAfterFork();
+    if (mapFileName != 0) DetachExportedStats();
+    gettimeofday(&startTime, NULL);
+    const struct timeval zero = {0, 0};
+    gcRealTime = zero;
+    copyGCTimes(zero, zero, zero);
+    setTimeValue(PST_NONGC_UTIME, 0, 0);
+    setTimeValue(PST_NONGC_STIME, 0, 0);
+    setTimeValue(PST_NONGC_RTIME, 0, 0);
+}
+
+void Statistics::DetachExportedStats(void)
+{
+    // Keep child updates and shutdown away from the parent's exported file.
+    unsigned char *local = (unsigned char*)malloc(memSize);
+    if (local)
+    {
+        memcpy(local, statMemory, memSize);
+        newPtr = local + (newPtr - statMemory);
+        for (unsigned i = 0; i < N_PS_INTS; ++i)
+            if (counterAddrs[i]) counterAddrs[i] = local + (counterAddrs[i] - statMemory);
+        for (unsigned i = 0; i < N_PS_TIMES; ++i)
+        {
+            if (timeAddrs[i].secAddr) timeAddrs[i].secAddr = local + (timeAddrs[i].secAddr - statMemory);
+            if (timeAddrs[i].usecAddr) timeAddrs[i].usecAddr = local + (timeAddrs[i].usecAddr - statMemory);
+        }
+        for (unsigned i = 0; i < N_PS_USER; ++i)
+            if (userAddrs[i]) userAddrs[i] = local + (userAddrs[i] - statMemory);
+    }
+    munmap(statMemory, memSize);
+    close(mapFd);
+    free(mapFileName);
+    mapFd = -1;
+    mapFileName = 0;
+    statMemory = local;
+}
+#endif
+
 // Counters.  These are used for thread state so need interlocks
 void Statistics::incCount(int which)
 {

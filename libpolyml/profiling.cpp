@@ -589,6 +589,9 @@ class Profiling: public RtsModule
 public:
     virtual void Init(void);
     virtual void GarbageCollect(ScanAddress *process);
+#if (!defined(_WIN32))
+    virtual void ForkChild(void);
+#endif
 };
 
 // Declare this.  It will be automatically added to the table.
@@ -600,6 +603,18 @@ void Profiling::Init(void)
     profileMode = kProfileOff;
     for (unsigned k = 0; k < MTP_MAXENTRY; k++) mainThreadCounts[k] = 0;
 }
+
+#if (!defined(_WIN32))
+void Profiling::ForkChild(void)
+{
+    // The parent may have been sampling on a pthread that no longer exists.
+    queueLock.ResetAfterFork();
+    countLock.ResetAfterFork();
+    queuePtr = 0;
+    singleThreadProfile = 0;
+    Init();
+}
+#endif
 
 void Profiling::GarbageCollect(ScanAddress *process)
 {
