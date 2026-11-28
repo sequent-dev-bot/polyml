@@ -124,7 +124,7 @@ in
         (M.lock lock;
          while not (!ready) do C.wait(changed, lock);
          M.unlock lock;
-         (checkChild PolyML.fullGC; checkChild threadedChild;
+         (checkChild PolyML.fullGC; checkChild T.exit; checkChild threadedChild;
           Option.app (checkChild o foreignChild) (pthreadSymbols()))
              handle e => (finish(); raise e);
          finish())

@@ -335,6 +335,7 @@ private:
 #if (!defined(_WIN32))
     bool StartForkChildCoordinator(void);
     static void *ForkChildCoordinator(void *);
+    void *coordinatorSignalStack = 0;
 #endif
 };
 
@@ -980,6 +981,8 @@ void Processes::ForkChild(void)
     mlThreadWait.ResetAfterFork();
     forkWait.ResetAfterFork();
     globalStats.DetachAfterFork();
+    free(coordinatorSignalStack);
+    coordinatorSignalStack = 0;
 
     TaskData *current = GetTaskDataForThread();
     current->threadId = pthread_self();
@@ -1294,22 +1297,21 @@ TaskData *Processes::CreateNewTaskData()
     DuplicateHandle(thisProcess, GetCurrentThread(), thisProcess, 
         &(taskData->threadHandle), THREAD_ALL_ACCESS, FALSE, 0);
 #endif
-    // Publish only a fully initialized stack, so GC and fork never scan a
-    // partially initialized callback task.
-    taskData->stack = gMem.NewStackSpace(machineDependent->InitialStackSize());
-    if (taskData->stack == 0)
-    {
-        delete(taskData);
-        throw MemoryException();
-    }
-    Handle mark = taskData->saveVec.mark();
-    taskData->InitStackFrame(taskData, taskData->saveVec.push(TAGGED(0)));
-    taskData->saveVec.reset(mark);
-
     unsigned thrdIndex;
 
     {
         PLocker lock(&schedLock);
+        // A fork must see both the stack and its owning task, or neither.
+        taskData->stack = gMem.NewStackSpace(machineDependent->InitialStackSize());
+        if (taskData->stack == 0)
+        {
+            delete(taskData);
+            throw MemoryException();
+        }
+        Handle mark = taskData->saveVec.mark();
+        taskData->InitStackFrame(taskData, taskData->saveVec.push(TAGGED(0)));
+        taskData->saveVec.reset(mark);
+
 #if (!defined(_WIN32))
         if (singleThreaded && ! StartForkChildCoordinator())
         {
@@ -1638,8 +1640,8 @@ void *Processes::ForkChildCoordinator(void *)
 #ifdef HAVE_PTHREAD_JIT_WRITE_PROTECT_NP
     pthread_jit_write_protect_np(false);
 #endif
-    installSignalStack();
     processesModule.schedLock.Lock();
+    processesModule.coordinatorSignalStack = installSignalStack();
     processesModule.RunCoordinator();
 }
 
