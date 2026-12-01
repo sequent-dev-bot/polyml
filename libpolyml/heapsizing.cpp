@@ -478,6 +478,15 @@ void HeapSizeParameters::AdjustSizeAfterMajorGC(uintptr_t wordsRequired)
     }
     else performSharingPass = false;
 
+    // After a save the heap is sized from the live data alone: the long non-GC
+    // time of the save says nothing about the GC cost.  Keep room for the data
+    // and the next allocations.
+    if (postSaveTarget != 0)
+    {
+        uintptr_t minForAllocation = gMem.CurrentHeapSize() + gMem.DefaultSpaceSize() * 3;
+        newHeapSize = postSaveTarget > minForAllocation ? postSaveTarget : minForAllocation;
+        if (newHeapSize > maxHeapSize) newHeapSize = maxHeapSize;
+    }
     if (debugOptions & DEBUG_HEAPSIZE)
     {
         if (performSharingPass)
@@ -488,8 +497,6 @@ void HeapSizeParameters::AdjustSizeAfterMajorGC(uintptr_t wordsRequired)
         LogSize(newHeapSize);
         Log(".  Estimated ratio %2.2f\n", cost);
     }
-    // Don't let the long non-GC time of the save shrink the post-save heap.
-    if (newHeapSize < postSaveTarget) newHeapSize = postSaveTarget;
     // Set the sizes.
     gMem.SetSpaceForHeap(newHeapSize);
     // The heap was only this big before the collection because it was full of
@@ -600,8 +607,10 @@ bool HeapSizeParameters::AdjustSizeAfterMinorGC(uintptr_t spaceAfterGC, uintptr_
             Log("\n");
         }
         gMem.SetSpaceBeforeMinorGC(allowedAlloc);
+        if (minorGCPageFaults > 100)
+            return false; // Trigger full GC immediately.
      }
-    if (allowedAlloc < minAlloc || minorGCPageFaults > 100)
+    if (allowedAlloc < minAlloc)
         return false; // Trigger full GC immediately.
 
     // Trigger a full GC if the live data is very large or if we have exceeeded
@@ -680,6 +689,8 @@ bool HeapSizeParameters::getCostAndSize(uintptr_t &heapSize, uintptr_t wordsRequ
     if (sizeBound < minForAllocation) sizeBound = minForAllocation;
     if (sizeBound < minHeapSize) sizeBound = minHeapSize;
     if (sizeMax > sizeBound) sizeMax = sizeBound;
+    if (sizeMax < minForAllocation) sizeMax = minForAllocation;
+    if (sizeMax < minHeapSize) sizeMax = minHeapSize;
     if (sizeMin > sizeMax) sizeMin = sizeMax;
 
     double costMin = costFunction(sizeMin, withSharing, true);
