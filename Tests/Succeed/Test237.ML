@@ -25,10 +25,9 @@ local
     val () = r := [Cycle r]
     val image = PolyML.exportSmall r
 in
-    (* Cycle (length, back to the ref), the list cell (length, Cycle, nil),
-       the ref (length, cell), then the root. *)
-    val () = verify (Word8Vector.length image = 8 * wordBytes)
-    val () = verify (word (image, 1) = index 6)
-    val () = verify (word (image, 3) = index 2)
-    val () = verify (word (image, 6) = index 4 andalso word (image, 7) = index 6)
+    (* This compiler represents Cycle r by r itself.  The list cell (length,
+       back to the ref, nil), the ref (length, cell), then the root. *)
+    val () = verify (Word8Vector.length image = 6 * wordBytes)
+    val () = verify (word (image, 1) = index 4)
+    val () = verify (word (image, 4) = index 2 andalso word (image, 5) = index 4)
 end;
