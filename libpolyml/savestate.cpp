@@ -1080,6 +1080,14 @@ static POLYUNSIGNED saveState(POLYUNSIGNED threadId, POLYUNSIGNED fileName, POLY
         clock.Lap("save-request");
         if (request.errorMessage)
             raise_syscall(taskData, request.errorMessage, request.errNumber);
+        // The save copied the data into new permanent spaces, so the local heap is
+        // now mostly dead.  Collect it, and size the heap from what is left rather
+        // than from the size it reached before the save.
+        if (gMem.CurrentHeapSize() * sizeof(PolyWord) > 64 * 1024 * 1024)
+        {
+            FullGC(taskData, true);
+            clock.Lap("save-postgc");
+        }
     }
     catch (const std::bad_alloc&) { setMemoryException(taskData); }
     catch (...) {} // If an ML exception is raised

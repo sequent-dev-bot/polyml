@@ -132,6 +132,22 @@ HeapSizeParameters::HeapSizeParameters()
     lastMajorGCRatio = 0;
     majorGCPageFaults = minorGCPageFaults = minorGCsSinceMajor = 0;
     predictedRatio = userGCRatio = 0;
+    resizeFromLive = false;
+}
+
+// The heap may grow to LIVE_FACTOR times the live data, or to HEAP_FLOOR_WORDS
+// if that is larger.  Without this bound the heap grows towards the maximum
+// whenever the GC ratio is above target, however little data is live.
+#define HEAP_FLOOR_WORDS ((uintptr_t)2048 * (1024 * 1024 / sizeof(PolyWord)))
+#define LIVE_FACTOR 2.5
+
+static uintptr_t LiveBound(uintptr_t live, uintptr_t maxHeapSize)
+{
+    double bound = LIVE_FACTOR * (double)live;
+    uintptr_t result = bound >= (double)maxHeapSize ? maxHeapSize : (uintptr_t)bound;
+    if (result < HEAP_FLOOR_WORDS) result = HEAP_FLOOR_WORDS;
+    if (result > maxHeapSize) result = maxHeapSize;
+    return result;
 }
 
 // These macros were originally in globals.h and used more generally.
@@ -301,7 +317,20 @@ void HeapSizeParameters::AdjustSizeAfterMajorGC(uintptr_t wordsRequired)
     nonGc.add(majorNonGCSystemCPU);
     nonGc.add(majorNonGCUserCPU);
 
-    if (highWaterMark < heapSizeAtStart) highWaterMark = heapSizeAtStart;
+    // The heap before this GC held data a save has copied out: size it from
+    // what the GC left, never below the floor nor above what it was.
+    uintptr_t postSaveTarget = 0;
+    if (resizeFromLive)
+    {
+        resizeFromLive = false;
+        uintptr_t before = gMem.SpaceForHeap() < highWaterMark ? gMem.SpaceForHeap() : highWaterMark;
+        postSaveTarget = LiveBound(gMem.CurrentHeapSize(), maxHeapSize);
+        if (postSaveTarget < minHeapSize) postSaveTarget = minHeapSize;
+        if (postSaveTarget > before) postSaveTarget = before;
+        highWaterMark = postSaveTarget;
+        if (gMem.SpaceForHeap() > postSaveTarget) gMem.SetSpaceForHeap(postSaveTarget);
+    }
+    else if (highWaterMark < heapSizeAtStart) highWaterMark = heapSizeAtStart;
 
     uintptr_t heapSpace = gMem.SpaceForHeap() < highWaterMark ? gMem.SpaceForHeap() : highWaterMark;
     currentSpaceUsed = wordsRequired;
@@ -459,8 +488,13 @@ void HeapSizeParameters::AdjustSizeAfterMajorGC(uintptr_t wordsRequired)
         LogSize(newHeapSize);
         Log(".  Estimated ratio %2.2f\n", cost);
     }
+    // Don't let the long non-GC time of the save shrink the post-save heap.
+    if (newHeapSize < postSaveTarget) newHeapSize = postSaveTarget;
     // Set the sizes.
     gMem.SetSpaceForHeap(newHeapSize);
+    // The heap was only this big before the collection because it was full of
+    // garbage: don't let that raise the limits of the allocation area.
+    if (highWaterMark > newHeapSize) highWaterMark = newHeapSize;
     // Set the minor space size.  It can potentially use the whole of the
     // rest of the available heap but there could be a problem if that exceeds
     // the available memory and causes paging.  We need to raise the limit carefully.
@@ -534,6 +568,20 @@ bool HeapSizeParameters::AdjustSizeAfterMinorGC(uintptr_t spaceAfterGC, uintptr_
     // everything out, especially a big object, it may not be.
     uintptr_t allocatedInAlloc = gMem.AllocatedInAlloc();
 
+    // Whether a major GC could grow the heap: not if the live bound caps it
+    // (getCostAndSize can stop up to a space size below that bound).  A capped
+    // heap runs its major GC once the allocation area drops below an eighth of
+    // the free space rather than shrinking it through ever smaller minor GCs.
+    uintptr_t liveLimit = LiveBound(currentSpaceUsed, maxHeapSize);
+    bool canGrow = liveLimit > gMem.DefaultSpaceSize() &&
+                   gMem.SpaceForHeap() < liveLimit - gMem.DefaultSpaceSize();
+    uintptr_t minAlloc = gMem.DefaultSpaceSize() * 2;
+    if (!canGrow && nextLimit > currentSpaceUsed)
+    {
+        uintptr_t tailMin = (nextLimit - currentSpaceUsed) / 8;
+        if (tailMin > minAlloc) minAlloc = tailMin;
+    }
+
     // If we hit the limit at the last major GC we have to be much more careful.
     // If the minor GC cannot allocate a major GC space when it needs it the minor
     // GC will fail immediately and a major GC will be started.  It's better to
@@ -552,13 +600,14 @@ bool HeapSizeParameters::AdjustSizeAfterMinorGC(uintptr_t spaceAfterGC, uintptr_
             Log("\n");
         }
         gMem.SetSpaceBeforeMinorGC(allowedAlloc);
-        if (allowedAlloc < gMem.DefaultSpaceSize() * 2 || minorGCPageFaults > 100)
-            return false; // Trigger full GC immediately.
      }
+    if (allowedAlloc < minAlloc || minorGCPageFaults > 100)
+        return false; // Trigger full GC immediately.
 
     // Trigger a full GC if the live data is very large or if we have exceeeded
     // the target ratio over several GCs (this smooths out small variations).
-    if ((minorGCsSinceMajor > 4 && g > predictedRatio*0.8) || majorGCPageFaults > 100)
+    // Only ask for a major GC to grow the heap if the live bound lets it grow.
+    if ((minorGCsSinceMajor > 4 && g > predictedRatio*0.8 && canGrow) || majorGCPageFaults > 100)
         fullGCNextTime = true;
     return true;
 }
@@ -625,6 +674,13 @@ bool HeapSizeParameters::getCostAndSize(uintptr_t &heapSize, uintptr_t wordsRequ
     uintptr_t minForAllocation = gMem.CurrentHeapSize() + gMem.DefaultSpaceSize() * 3;
     if (minForAllocation > maxHeapSize) minForAllocation = maxHeapSize;
     if (sizeMin < minForAllocation) sizeMin = minForAllocation;
+    // Never more than a multiple of the live data, but always room for it and
+    // for the next allocations.
+    uintptr_t sizeBound = LiveBound(currentSpaceUsed, maxHeapSize);
+    if (sizeBound < minForAllocation) sizeBound = minForAllocation;
+    if (sizeBound < minHeapSize) sizeBound = minHeapSize;
+    if (sizeMax > sizeBound) sizeMax = sizeBound;
+    if (sizeMin > sizeMax) sizeMin = sizeMax;
 
     double costMin = costFunction(sizeMin, withSharing, true);
     if (costMin <= userGCRatio)

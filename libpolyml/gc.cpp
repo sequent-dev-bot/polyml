@@ -357,11 +357,15 @@ void CreateHeap()
 class FullGCRequest: public MainThreadRequest
 {
 public:
-    FullGCRequest(): MainThreadRequest(MTP_GCPHASEMARK) {}
+    FullGCRequest(bool resize): MainThreadRequest(MTP_GCPHASEMARK), resizeFromLive(resize) {}
     virtual void Perform()
     {
+        if (resizeFromLive)
+            gHeapSizeParameters.ResizeFromLiveAfterNextGC();
         doGC (0);
     }
+
+    bool resizeFromLive;
 };
 
 class QuickGCRequest: public MainThreadRequest
@@ -385,9 +389,11 @@ public:
 
 // Perform a full garbage collection.  This is called either from ML via the full_gc RTS call
 // or from various RTS functions such as open_file to try to recover dropped file handles.
-void FullGC(TaskData *taskData)
+// If resizeFromLive is true the heap is sized from the data the GC leaves rather than
+// from the size it had before.
+void FullGC(TaskData *taskData, bool resizeFromLive)
 {
-    FullGCRequest request;
+    FullGCRequest request(resizeFromLive);
     processes->MakeRootRequest(taskData, &request);
 
     if (convertedWeak)
