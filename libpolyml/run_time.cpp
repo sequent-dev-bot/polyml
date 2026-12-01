@@ -267,6 +267,15 @@ void raiseExceptionFailWithLocation(TaskData *taskData, const char *str, const c
     raiseExceptionStringWithLocation(taskData, EXC_Fail, str, file, line);
 }
 
+// Set the exception packet as the result of a bad::alloc exception.
+// Does not throw a further C++ exception.
+void setMemoryExceptionWithLocation(TaskData* taskData, const char* file, int line)
+{
+    Handle str = SAVE(C_string_to_Poly(taskData, "Insufficient Memory: C++ allocation failed"));
+    Handle exn = make_exn(taskData, EXC_Fail, str, file, line);
+    taskData->SetException(DEREFEXNHANDLE(exn));
+}
+
 /* "Polymorphic" function to generate a list. */
 Handle makeList(TaskData *taskData, int count, char *p, int size, void *arg,
                        Handle (mkEntry)(TaskData *, void*, char*))

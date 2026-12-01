@@ -75,6 +75,11 @@ NORETURNFN(extern void raiseExceptionFailWithLocation(TaskData *taskData, const 
 NORETURNFN(extern void raiseSycallWithLocation(TaskData *taskData, const char *errmsg, int err, const char *file, int line));
 #define raise_syscall(taskData, errMsg, err) raiseSycallWithLocation(taskData, errMsg, err, __FILE__, __LINE__)
 
+// Set the exception packet as the result of a bad::alloc exception.
+// Does not throw a further C++ exception.
+extern void setMemoryExceptionWithLocation(TaskData* taskData, const char* file, int line);
+#define setMemoryException(taskData) setMemoryExceptionWithLocation(taskData, __FILE__, __LINE__)
+
 // Construct an exception packet for future use
 poly_exn *makeExceptionPacket(TaskData *taskData, int id);
 
