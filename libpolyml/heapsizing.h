@@ -84,6 +84,8 @@ public:
 
 private:
     bool resizeFromLive;
+    uintptr_t currentBound;
+    double recentGC, recentNonGC;
 
     // Estimate the GC cost for a given heap size.  The result is the ratio of
     // GC time to application time.
