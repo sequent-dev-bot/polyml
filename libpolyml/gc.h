@@ -30,7 +30,7 @@
 class TaskData;
 
 // Make a request for a full garbage collection.
-extern void FullGC(TaskData *taskData);
+extern void FullGC(TaskData *taskData, bool resizeFromLive = false);
 // Make a request for a partial garbage collection.
 extern bool QuickGC(TaskData *taskData, POLYUNSIGNED words_needed);
 extern void CreateHeap();

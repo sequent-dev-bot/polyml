@@ -77,7 +77,16 @@ public:
     // Per-process page-fault counters start again after a Unix fork.
     void ForkChild(void);
 
+    // Size the heap after the next major GC from the data it leaves rather
+    // than from the heap before it.  For a GC after saving a state, which
+    // copied the local data out.
+    void ResizeFromLiveAfterNextGC(void) { resizeFromLive = true; }
+
 private:
+    bool resizeFromLive;
+    uintptr_t currentBound;
+    double recentGC, recentNonGC;
+
     // Estimate the GC cost for a given heap size.  The result is the ratio of
     // GC time to application time.
     double costFunction(uintptr_t heapSize, bool withSharing, bool withSharingCost);
