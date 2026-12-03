@@ -323,8 +323,8 @@ POLYUNSIGNED PolySetSignalHandler(POLYUNSIGNED threadId, POLYUNSIGNED signalNo, 
 
     } catch (...) { } // If an ML exception is raised
 
-    taskData->saveVec.reset(reset);
     taskData->PostRTSCall();
+    taskData->saveVec.reset(reset);
     if (oldaction == 0) return TAGGED(0).AsUnsigned();
     else return oldaction->Word().AsUnsigned();
 
@@ -347,8 +347,10 @@ POLYUNSIGNED PolyWaitForSignal(POLYUNSIGNED threadId)
     }
     catch (...) { } // If an ML exception is raised
 
-    taskData->saveVec.reset(reset);
+    // PostRTSCall can GC after a wait has dropped the allocation area,
+    // so keep the result rooted until it returns.
     taskData->PostRTSCall();
+    taskData->saveVec.reset(reset);
     if (result == 0) return TAGGED(0).AsUnsigned();
     else return result->Word().AsUnsigned();
 }
