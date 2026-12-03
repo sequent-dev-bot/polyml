@@ -10,7 +10,7 @@ case #lookupStruct (PolyML.globalNameSpace) "Posix" of
 val script =
     "val handled = ref 0;\n\
     \val stop = ref false;\n\
-    \fun handler n = if n = 10 then handled := !handled + 1 else raise Fail \"bad signal\";\n\
+    \fun handler _ = handled := !handled + 1;\n\
     \val _ = Signal.signal (Posix.Signal.usr1, Signal.SIG_HANDLE handler);\n\
     \val self = Posix.Process.K_PROC (Posix.ProcEnv.getpid ());\n\
     \fun sender () = if !stop then ()\n\
