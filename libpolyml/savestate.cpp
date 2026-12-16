@@ -2079,9 +2079,10 @@ typedef struct _modRelocationRun
 #define MODULE_SLOT_BITS    28
 #define MODULE_SLOT_SIZE    ((uintptr_t)0x10000)
 
-static uintptr_t ModulePrelinkAddress(ModuleId m, uint64_t fileOffset)
+static uintptr_t ModulePrelinkAddress(ModuleId m, uint64_t fileOffset, unsigned attempt = 0)
 {
-    uint64_t slot = (ModuleKey(m) * 0x9E3779B97F4A7C15ull) >> (64 - MODULE_SLOT_BITS);
+    uint64_t key = ModuleKey(m) ^ (attempt * 0xD1B54A32D192ED03ull);
+    uint64_t slot = (key * 0x9E3779B97F4A7C15ull) >> (64 - MODULE_SLOT_BITS);
     return MODULE_REGION_BASE + (uintptr_t)slot * MODULE_SLOT_SIZE + (uintptr_t)(fileOffset % MODULE_SLOT_SIZE);
 }
 
@@ -3120,19 +3121,24 @@ static bool loadModuleFile(const std_tstring& fileName, const ModuleId* required
                     (descr->segmentFlags & MSF_CODE ? MTF_EXECUTABLE : 0);
                 PermanentMemSpace* newSpace = 0;
 #ifdef POLYML_MAP_SAVED_STATES
-                // Map a prelinked segment where it was prelinked for.  If that address is
-                // taken, read it in instead and apply all its relocations.  Relocations in it
-                // to the module's other segments, which are read in, are applied below.
+                // Try the prelinked address first, then repeatable alternatives so a state
+                // can restore this module where it was saved.  Relocate moved segments below.
                 if (descr->originalAddr != 0 && descr->segmentFlags == 0 &&
                         descr->segmentSize <= fileSize && (uint64_t)descr->segmentData <= fileSize - descr->segmentSize)
                 {
-                    newSpace = gMem.MapPermanentSpace((void*)descr->originalAddr, descr->segmentSize,
-                        fileno(loadFile), descr->segmentData, mFlags, descr->segmentIndex, header.thisModuleId);
+                    const unsigned alternateAddresses = 4;
+                    for (unsigned attempt = 0; attempt <= alternateAddresses && newSpace == 0; attempt++)
+                    {
+                        uintptr_t address = attempt == 0 ? descr->originalAddr :
+                            ModulePrelinkAddress(header.thisModuleId, descr->segmentData, attempt);
+                        newSpace = gMem.MapPermanentSpace((void*)address, descr->segmentSize,
+                            fileno(loadFile), descr->segmentData, mFlags, descr->segmentIndex, header.thisModuleId);
+                    }
                     if (newSpace != 0)
                     {
                         addedSegments.added = true;
                         mappedSpace = newSpace;
-                        load.moved = false;
+                        load.moved = (uintptr_t)newSpace->bottom != descr->originalAddr;
                     }
                 }
 #endif
