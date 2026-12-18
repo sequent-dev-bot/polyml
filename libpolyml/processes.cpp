@@ -141,6 +141,7 @@ extern "C" {
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadKillThread(POLYUNSIGNED targetThread);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadBroadcastInterrupt(POLYUNSIGNED threadId);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadTestInterrupt(POLYUNSIGNED threadId);
+    POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadAllocatedWords(POLYUNSIGNED threadId);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadNumProcessors();
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadNumPhysicalProcessors();
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadMaxStackSize(POLYUNSIGNED threadId, POLYUNSIGNED newSize);
@@ -174,6 +175,7 @@ struct _entrypts processesEPT[] =
     { "PolyThreadKillThread",           (polyRTSFunction)&PolyThreadKillThread},
     { "PolyThreadBroadcastInterrupt",   (polyRTSFunction)&PolyThreadBroadcastInterrupt},
     { "PolyThreadTestInterrupt",        (polyRTSFunction)&PolyThreadTestInterrupt},
+    { "PolyThreadAllocatedWords",       (polyRTSFunction)&PolyThreadAllocatedWords},
     { "PolyThreadNumProcessors",        (polyRTSFunction)&PolyThreadNumProcessors},
     { "PolyThreadNumPhysicalProcessors",(polyRTSFunction)&PolyThreadNumPhysicalProcessors},
     { "PolyThreadMaxStackSize",         (polyRTSFunction)&PolyThreadMaxStackSize},
@@ -788,7 +790,32 @@ void TaskData::FillUnusedSpace(void)
 }
 
 
+uint64_t TaskData::AllocatedWords() const
+{
+    // The native backends can install a dummy pointer after an out-of-store
+    // interrupt. Only a real segment has an allocTop.
+    return wordsAllocated + (allocTop && allocTop > allocPointer ? allocTop - allocPointer : 0);
+}
+
+POLYUNSIGNED PolyThreadAllocatedWords(POLYUNSIGNED threadId)
+{
+    TaskData *taskData = TaskData::FindTaskForId(threadId);
+    ASSERT(taskData != 0);
+    taskData->PreRTSCall();
+    Handle reset = taskData->saveVec.mark();
+    Handle result = 0;
+    try {
+        result = Make_arbitrary_precision(taskData, (unsigned long long)taskData->AllocatedWords());
+    }
+    catch (KillException &) { processes->ThreadExit(taskData); }
+    catch (IOException &) { } // The allocator has set the ML exception.
+    taskData->saveVec.reset(reset);
+    taskData->PostRTSCall();
+    return result ? result->Word().AsUnsigned() : TAGGED(0).AsUnsigned();
+}
+
 TaskData::TaskData(): allocPointer(0), allocLimit(0), allocSize(MIN_HEAP_SIZE), allocCount(0),
+        allocTop(0), wordsAllocated(0),
         stack(0), threadObject(0), signalStack(0),
         requests(kRequestNone), blockMutex(0), inMLHeap(false), foreignThread(false),
         runningProfileTimer(false)
@@ -1100,7 +1127,11 @@ PolyWord *Processes::FindAllocationSpace(TaskData *taskData, POLYUNSIGNED words,
                 // If the object we want is larger than the heap segment size
                 // we allocate it separately rather than in the segment.
                 PolyWord *foundSpace = gMem.AllocHeapSpace(words);
-                if (foundSpace) return foundSpace;
+                if (foundSpace)
+                {
+                    taskData->wordsAllocated += words;
+                    return foundSpace;
+                }
             }
             else
             {
@@ -1117,8 +1148,9 @@ PolyWord *Processes::FindAllocationSpace(TaskData *taskData, POLYUNSIGNED words,
                     // we succeeded in allocating the whole space.
                     taskData->allocCount++; 
                     if (spaceSize == requestSpace) taskData->allocSize = taskData->allocSize*2;
+                    taskData->wordsAllocated = taskData->AllocatedWords();
                     taskData->allocLimit = space;
-                    taskData->allocPointer = space+spaceSize;
+                    taskData->allocTop = taskData->allocPointer = space+spaceSize;
                     // Actually allocate the object
                     taskData->allocPointer -= words;
 #ifdef POLYML32IN64
@@ -2229,6 +2261,8 @@ void TaskData::GarbageCollect(ScanAddress *process)
     if (blockMutex != 0)
         process->ScanRuntimeAddress(&blockMutex, ScanAddress::STRENGTH_STRONG);
     // The allocation spaces are no longer valid.
+    wordsAllocated = AllocatedWords();
+    allocTop = 0;
     allocPointer = 0;
     allocLimit = 0;
     // Divide the allocation size by four. If we have made a single allocation

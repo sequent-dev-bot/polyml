@@ -108,6 +108,7 @@ public:
     virtual ~TaskData();
 
     void FillUnusedSpace(void);
+    uint64_t AllocatedWords() const;
     virtual void GarbageCollect(ScanAddress *process);
 
     virtual void EnterPolyCode() = 0; // Start running ML
@@ -142,6 +143,8 @@ public:
     PolyWord    *allocLimit;    // ... lower limit of allocation
     uintptr_t   allocSize;     // The preferred heap segment size
     unsigned    allocCount;     // The number of allocations since the last GC
+    PolyWord    *allocTop;      // High address of the current allocation segment
+    uint64_t    wordsAllocated; // Words consumed outside the current segment
     StackSpace  *stack;
     ThreadObject *threadObject;  // Pointer to the thread object.
     int         lastError;      // Last error from foreign code.
