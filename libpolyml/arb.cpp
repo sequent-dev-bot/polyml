@@ -556,9 +556,11 @@ Handle Make_arb_from_Filetime(TaskData *taskData, const FILETIME &ft)
    result as a number of microseconds. */
 Handle Make_arb_from_pair_scaled(TaskData *taskData, unsigned hi, unsigned lo, unsigned scale)
 {
-   /* We might be able to compute the number as a 64 bit quantity and
-      then convert it but this is probably more portable. It does risk
-      overflowing the save vector. */
+    if (scale == 0 || hi <= (UINT64_MAX - lo) / scale)
+    {
+        uint64_t value = static_cast<uint64_t>(hi) * scale + lo;
+        return Make_arbitrary_precision(taskData, static_cast<unsigned long long>(value));
+    }
     Handle hHi = Make_arbitrary_precision(taskData, hi);
     Handle hLo = Make_arbitrary_precision(taskData, lo);
     Handle hScale = Make_arbitrary_precision(taskData, scale);
