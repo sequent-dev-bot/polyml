@@ -141,6 +141,8 @@ extern "C" {
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadKillThread(POLYUNSIGNED targetThread);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadBroadcastInterrupt(POLYUNSIGNED threadId);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadTestInterrupt(POLYUNSIGNED threadId);
+    POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadAllocation(POLYUNSIGNED threadId, POLYUNSIGNED targetThread);
+    POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadStackSize(POLYUNSIGNED targetThread);
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadNumProcessors();
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadNumPhysicalProcessors();
     POLYEXTERNALSYMBOL POLYUNSIGNED PolyThreadMaxStackSize(POLYUNSIGNED threadId, POLYUNSIGNED newSize);
@@ -174,6 +176,8 @@ struct _entrypts processesEPT[] =
     { "PolyThreadKillThread",           (polyRTSFunction)&PolyThreadKillThread},
     { "PolyThreadBroadcastInterrupt",   (polyRTSFunction)&PolyThreadBroadcastInterrupt},
     { "PolyThreadTestInterrupt",        (polyRTSFunction)&PolyThreadTestInterrupt},
+    { "PolyThreadAllocation",           (polyRTSFunction)&PolyThreadAllocation},
+    { "PolyThreadStackSize",            (polyRTSFunction)&PolyThreadStackSize},
     { "PolyThreadNumProcessors",        (polyRTSFunction)&PolyThreadNumProcessors},
     { "PolyThreadNumPhysicalProcessors",(polyRTSFunction)&PolyThreadNumPhysicalProcessors},
     { "PolyThreadMaxStackSize",         (polyRTSFunction)&PolyThreadMaxStackSize},
@@ -657,6 +661,16 @@ POLYUNSIGNED PolyThreadInterruptThread(POLYUNSIGNED targetThread)
     else return TAGGED(1).AsUnsigned();
 }
 
+// The stack size of a thread after its last growth, 0 once the thread has gone.
+POLYUNSIGNED PolyThreadStackSize(POLYUNSIGNED targetThread)
+{
+    processesModule.schedLock.Lock();
+    TaskData *p = processesModule.TaskForIdentifier(PolyWord::FromUnsigned(targetThread).AsObjPtr());
+    uintptr_t words = p == 0 ? 0 : p->stackWords.load(std::memory_order_relaxed);
+    processesModule.schedLock.Unlock();
+    return TAGGED(words > MAXTAGGED ? MAXTAGGED : words).AsUnsigned();
+}
+
 // Kill a specific thread
 POLYUNSIGNED PolyThreadKillThread(POLYUNSIGNED targetThread)
 {
@@ -788,7 +802,39 @@ void TaskData::FillUnusedSpace(void)
 }
 
 
+uint64_t TaskData::AllocatedWords() const
+{
+    // The native backends can install a dummy pointer after an out-of-store
+    // interrupt. Only a real segment has an allocTop.
+    return wordsAllocated.load(std::memory_order_relaxed) +
+        (allocTop && allocTop > allocPointer ? allocTop - allocPointer : 0);
+}
+
+// Words a thread has allocated: exact for the calling thread, as of its last
+// allocation segment for another one, 0 once the thread has gone.
+POLYUNSIGNED PolyThreadAllocation(POLYUNSIGNED threadId, POLYUNSIGNED targetThread)
+{
+    TaskData *taskData = TaskData::FindTaskForId(threadId);
+    ASSERT(taskData != 0);
+    taskData->PreRTSCall();
+    Handle reset = taskData->saveVec.mark();
+    Handle result = 0;
+    processesModule.schedLock.Lock();
+    TaskData *p = processesModule.TaskForIdentifier(PolyWord::FromUnsigned(targetThread).AsObjPtr());
+    uint64_t words = p == 0 ? 0 : p == taskData ? p->AllocatedWords() : p->wordsAllocated.load(std::memory_order_relaxed);
+    processesModule.schedLock.Unlock();
+    try {
+        result = Make_arbitrary_precision(taskData, (unsigned long long)words);
+    }
+    catch (KillException &) { processes->ThreadExit(taskData); }
+    catch (IOException &) { } // The allocator has set the ML exception.
+    taskData->saveVec.reset(reset);
+    taskData->PostRTSCall();
+    return result ? result->Word().AsUnsigned() : TAGGED(0).AsUnsigned();
+}
+
 TaskData::TaskData(): allocPointer(0), allocLimit(0), allocSize(MIN_HEAP_SIZE), allocCount(0),
+        allocTop(0), wordsAllocated(0), stackWords(0),
         stack(0), threadObject(0), signalStack(0),
         requests(kRequestNone), blockMutex(0), inMLHeap(false), foreignThread(false),
         runningProfileTimer(false)
@@ -1100,7 +1146,11 @@ PolyWord *Processes::FindAllocationSpace(TaskData *taskData, POLYUNSIGNED words,
                 // If the object we want is larger than the heap segment size
                 // we allocate it separately rather than in the segment.
                 PolyWord *foundSpace = gMem.AllocHeapSpace(words);
-                if (foundSpace) return foundSpace;
+                if (foundSpace)
+                {
+                    taskData->wordsAllocated.store(taskData->wordsAllocated.load(std::memory_order_relaxed) + words, std::memory_order_relaxed);
+                    return foundSpace;
+                }
             }
             else
             {
@@ -1117,8 +1167,9 @@ PolyWord *Processes::FindAllocationSpace(TaskData *taskData, POLYUNSIGNED words,
                     // we succeeded in allocating the whole space.
                     taskData->allocCount++; 
                     if (spaceSize == requestSpace) taskData->allocSize = taskData->allocSize*2;
+                    taskData->wordsAllocated.store(taskData->AllocatedWords(), std::memory_order_relaxed);
                     taskData->allocLimit = space;
-                    taskData->allocPointer = space+spaceSize;
+                    taskData->allocTop = taskData->allocPointer = space+spaceSize;
                     // Actually allocate the object
                     taskData->allocPointer -= words;
 #ifdef POLYML32IN64
@@ -1309,6 +1360,7 @@ TaskData *Processes::CreateNewTaskData()
             delete(taskData);
             throw MemoryException();
         }
+        taskData->stackWords.store(taskData->stack->spaceSize(), std::memory_order_relaxed);
         Handle mark = taskData->saveVec.mark();
         taskData->InitStackFrame(taskData, taskData->saveVec.push(TAGGED(0)));
         taskData->saveVec.reset(mark);
@@ -1457,6 +1509,7 @@ void Processes::BeginRootThread(PolyObject *rootFunction)
         taskData->stack = gMem.NewStackSpace(machineDependent->InitialStackSize());
         if (taskData->stack == 0)
             ::Exit("Unable to create the initial thread - insufficient memory");
+        taskData->stackWords.store(taskData->stack->spaceSize(), std::memory_order_relaxed);
 
         taskData->InitStackFrame(taskData, taskData->saveVec.push(rootFunction));
 
@@ -1743,6 +1796,7 @@ Handle Processes::ForkThread(TaskData *taskData, Handle threadFunction, PolyWord
             schedLock.Unlock();
             raise_exception_string(taskData, EXC_thread, "Unable to allocate thread stack");
         }
+        newTaskData->stackWords.store(newTaskData->stack->spaceSize(), std::memory_order_relaxed);
 
         // Allocate anything needed for the new stack in the parent's heap.
         // The child still has inMLHeap set so mustn't GC.
@@ -2229,6 +2283,8 @@ void TaskData::GarbageCollect(ScanAddress *process)
     if (blockMutex != 0)
         process->ScanRuntimeAddress(&blockMutex, ScanAddress::STRENGTH_STRONG);
     // The allocation spaces are no longer valid.
+    wordsAllocated.store(AllocatedWords(), std::memory_order_relaxed);
+    allocTop = 0;
     allocPointer = 0;
     allocLimit = 0;
     // Divide the allocation size by four. If we have made a single allocation

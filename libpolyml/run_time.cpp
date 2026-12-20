@@ -330,6 +330,7 @@ void CheckAndGrowStack(TaskData *taskData, uintptr_t minSize)
     }
     else
     {
+        taskData->stackWords.store(taskData->stack->spaceSize(), std::memory_order_relaxed);
         if (debugOptions & DEBUG_THREADS)
             Log("THREAD: Growing stack for thread %p from %lu to %lu\n", taskData, old_len, new_len);
     }

@@ -62,6 +62,8 @@ typedef void *HANDLE;
 #include <pthread.h>
 #endif
 
+#include <atomic>
+
 // SIGNALCONTEXT is the argument type that is passed to GetPCandSPFromContext
 // to get the actual PC and SP in a profiling trap.
 #if defined(HAVE_WINDOWS_H)
@@ -108,6 +110,7 @@ public:
     virtual ~TaskData();
 
     void FillUnusedSpace(void);
+    uint64_t AllocatedWords() const;
     virtual void GarbageCollect(ScanAddress *process);
 
     virtual void EnterPolyCode() = 0; // Start running ML
@@ -142,6 +145,10 @@ public:
     PolyWord    *allocLimit;    // ... lower limit of allocation
     uintptr_t   allocSize;     // The preferred heap segment size
     unsigned    allocCount;     // The number of allocations since the last GC
+    PolyWord    *allocTop;      // High address of the current allocation segment
+    // Written by this thread or the GC, read by any thread.
+    std::atomic<uint64_t> wordsAllocated; // Words consumed outside the current segment
+    std::atomic<uintptr_t> stackWords;    // Current stack size
     StackSpace  *stack;
     ThreadObject *threadObject;  // Pointer to the thread object.
     int         lastError;      // Last error from foreign code.
