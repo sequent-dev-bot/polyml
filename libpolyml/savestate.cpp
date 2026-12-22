@@ -397,12 +397,6 @@ static std::vector<LoadedModuleData> loadedModules;
 // The ids in loadedModules, to check quickly whether a module is loaded.
 static std::unordered_set<uint64_t> loadedModuleIds;
 
-static uint64_t ModuleKey(ModuleId m)
-{
-    struct _moduleId id = m;
-    return (uint64_t)id.modA << 32 | id.modB;
-}
-
 class ModIdAndName {
 public:
     ModIdAndName(std_tstring mName, ModuleId mId, bool isM): modName(mName), modId(mId), isModule(isM) {}
@@ -3041,13 +3035,10 @@ static bool loadModuleFile(const std_tstring& fileName, const ModuleId* required
         }
         // No space may have the module's id yet: a failed load removes the spaces with the
         // module's id, which must be only those it added.
-        for (std::vector<PermanentMemSpace*>::iterator sp = gMem.pSpaces.begin(); sp < gMem.pSpaces.end(); sp++)
+        if (gMem.HasModuleSpaces(header.thisModuleId))
         {
-            if ((*sp)->moduleIdentifier == ModuleId(header.thisModuleId))
-            {
-                errorResult = "Memory space with this signature already exists";
-                return false;
-            }
+            errorResult = "Memory space with this signature already exists";
+            return false;
         }
         for (std::vector<ModuleSegmentDescr>::iterator descr = descrs.begin(); descr < descrs.end(); descr++)
         {

@@ -49,6 +49,36 @@ let val input = BinIO.openIn (file name) in BinIO.inputAll input before BinIO.cl
 fun write (name, bytes) =
 let val output = BinIO.openOut (file name) in BinIO.output (output, bytes); BinIO.closeOut output end;
 
+(* A module cannot claim the signature of the executable's resident spaces.
+   The native 64-bit layout is the same as in Test241. *)
+fun checkDuplicateSignature () =
+let
+    val original = contents "A.pmo"
+    fun word32 offset = PackWord32Little.subVec (original, offset div 4)
+    fun word64 offset = LargeWord.orb
+        (word32 offset, LargeWord.<< (word32 (offset + 4), 0w32))
+    val table = LargeWord.toInt (word64 24)
+    val count = LargeWord.toInt (word32 32)
+    val stride = LargeWord.toInt (word32 16)
+    val bytes = Word8Array.tabulate (Word8Vector.length original, fn i => Word8Vector.sub (original, i))
+    fun copySignature offset = List.app
+        (fn i => Word8Array.update (bytes, offset + i, Word8Vector.sub (original, 44 + i)))
+        (List.tabulate (8, fn i => i))
+    val () = copySignature 36
+    val () = List.app (fn i =>
+        let val offset = table + i * stride
+        in if word64 offset = 0w0 then () else copySignature (offset + 40) end)
+        (List.tabulate (count, fn i => i))
+    val () = write ("A.duplicate", Word8Array.vector bytes)
+in
+    runChild
+        ("val message = (PolyML.SaveState.loadModule " ^ quoted "A.duplicate" ^ "; \"loaded\") handle Fail m => m;\n\
+         \val () = if message = \"Memory space with this signature already exists\" then () else raise Fail message;\n\
+         \val _ = PolyML.SaveState.loadModule " ^ quoted "A.pmo" ^ ";\n\
+         \val () = if List.length A.xs = 20000 andalso !A.r = 3 then () else raise Fail \"A value\";\n\
+         \val () = OS.Process.exit OS.Process.success;\n")
+end;
+
 (* A.pmo becomes its first half: the header and descriptors are at the start,
    then the data, so the load adds the first segments before a read fails. *)
 fun cutShort () =
@@ -79,9 +109,13 @@ val loadAfterFailure =
     \val () = OS.Process.exit OS.Process.success;\n";
 
 val saved = runChild save andalso runChild saveState;
+val duplicateRejected = saved andalso
+    (not (List.exists (fn arch => PolyML.architecture () = arch) ["Arm64", "X86_64"])
+     orelse checkDuplicateSignature ());
 val () = if saved then cutShort () else ();
 val loaded = saved andalso runChild loadAfterFailure;
-val () = List.app (fn f => OS.FileSys.remove (file f) handle OS.SysErr _ => ()) ["A.pmo", "A.full", "st"];
+val () = List.app (fn f => OS.FileSys.remove (file f) handle OS.SysErr _ => ()) ["A.pmo", "A.full", "A.duplicate", "st"];
 val () = OS.FileSys.rmDir dir handle OS.SysErr _ => ();
 if saved then () else raise Fail "saving the module or the state failed";
+if duplicateRejected then () else raise Fail "a module with a duplicate signature was not rejected";
 if loaded then () else raise Fail "after a failed load of a short module, the whole module did not load intact";
