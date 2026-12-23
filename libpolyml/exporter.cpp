@@ -115,12 +115,11 @@ GraveYard::~GraveYard()
     free(graves);
 }
 
-// Used to calculate the space required for the ordinary mutables
-// and the no-overwrite mutables.  They are interspersed in local space.
+// Estimate the mutable export areas and count known mutable objects.
 class MutSizes : public ScanAddress
 {
 public:
-    MutSizes() : mutSize(0), noOverSize(0) {}
+    MutSizes() : mutSize(0), noOverSize(0), mutableWords(0) {}
 
     virtual PolyObject *ScanObjectAddress(PolyObject *base) { return base; }// No Actually used
 
@@ -130,9 +129,11 @@ public:
         if (OBJ_IS_NO_OVERWRITE(lengthWord))
             noOverSize += words;
         else mutSize += words;
+        if (OBJ_IS_MUTABLE_OBJECT(lengthWord))
+            mutableWords += words;
     }
 
-    POLYUNSIGNED mutSize, noOverSize;
+    POLYUNSIGNED mutSize, noOverSize, mutableWords;
 };
 
 CopyScan::CopyScan(bool isExp /*=false*/)
@@ -176,13 +177,23 @@ void CopyScan::initialise()
             // Include this if we're exporting (hierarchy=0) or if we're saving a state
             // and will include this in the new state.
             size_t size = (space->top-space->bottom)/4;
+            if (singleImmutableArea && !space->isCode)
+            {
+                defaultImmSize += space->topPointer - space->bottom;
+                if (space->isMutable)
+                {
+                    MutSizes sizes;
+                    sizes.ScanAddressesInRegion(space->bottom, space->topPointer);
+                    defaultImmSize -= sizes.mutableWords;
+                }
+            }
             if (space->noOverwrite)
                 defaultNoOverSize += size;
             else if (space->isMutable)
                 defaultMutSize += size;
             else if (space->isCode)
                 defaultCodeSize += size;
-            else
+            else if (!singleImmutableArea)
                 defaultImmSize += size;
             if (space->isWriteProtected)
             {
@@ -219,9 +230,12 @@ void CopyScan::initialise()
             sizeMut.ScanAddressesInRegion(space->upperAllocPtr, space->top);
             defaultNoOverSize += sizeMut.noOverSize / 4;
             defaultMutSize += sizeMut.mutSize / 4;
+            // A mutable local space can also contain immutable objects.
+            if (singleImmutableArea)
+                defaultImmSize += size - sizeMut.mutableWords;
         }
         else
-            defaultImmSize += size/2;
+            defaultImmSize += singleImmutableArea ? size : size/2;
     }
     for (std::vector<CodeSpace *>::iterator i = gMem.cSpaces.begin(); i < gMem.cSpaces.end(); i++)
     {
@@ -247,8 +261,12 @@ void CopyScan::initialise()
     }
     else if (singleImmutableArea)
     {
-        // A module whose immutable data fits one segment can be mapped from its file:
-        // allow that segment to be large (8MB to 512MB).
+        // Bound the copied immutable data by the occupied source words so a module
+        // that fits one segment can be mapped from its file.
+#ifdef POLYML32IN64
+        // Allow a leading alignment word and missing end padding in source regions.
+        defaultImmSize += 1 + gMem.pSpaces.size() + 2 * gMem.lSpaces.size();
+#endif
         if (defaultMutSize < 1024) defaultMutSize = 1024;
         if (defaultImmSize < 1024 * 1024) defaultImmSize = 1024 * 1024;
         if (defaultCodeSize < 4096) defaultCodeSize = 4096;
