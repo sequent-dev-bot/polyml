@@ -115,12 +115,11 @@ GraveYard::~GraveYard()
     free(graves);
 }
 
-// Used to calculate the space required for the ordinary mutables
-// and the no-overwrite mutables.  They are interspersed in local space.
+// Estimate the mutable export areas and count known mutable objects.
 class MutSizes : public ScanAddress
 {
 public:
-    MutSizes() : mutSize(0), noOverSize(0) {}
+    MutSizes() : mutSize(0), noOverSize(0), mutableWords(0) {}
 
     virtual PolyObject *ScanObjectAddress(PolyObject *base) { return base; }// No Actually used
 
@@ -130,9 +129,11 @@ public:
         if (OBJ_IS_NO_OVERWRITE(lengthWord))
             noOverSize += words;
         else mutSize += words;
+        if (OBJ_IS_MUTABLE_OBJECT(lengthWord))
+            mutableWords += words;
     }
 
-    POLYUNSIGNED mutSize, noOverSize;
+    POLYUNSIGNED mutSize, noOverSize, mutableWords;
 };
 
 CopyScan::CopyScan(bool isExp /*=false*/)
@@ -177,7 +178,15 @@ void CopyScan::initialise()
             // and will include this in the new state.
             size_t size = (space->top-space->bottom)/4;
             if (singleImmutableArea && !space->isCode)
+            {
                 defaultImmSize += space->topPointer - space->bottom;
+                if (space->isMutable)
+                {
+                    MutSizes sizes;
+                    sizes.ScanAddressesInRegion(space->bottom, space->topPointer);
+                    defaultImmSize -= sizes.mutableWords;
+                }
+            }
             if (space->noOverwrite)
                 defaultNoOverSize += size;
             else if (space->isMutable)
@@ -212,9 +221,6 @@ void CopyScan::initialise()
     {
         LocalMemSpace *space = *i;
         uintptr_t size = space->allocatedSpace();
-        // Immutable objects can also be allocated in a mutable local space.
-        if (singleImmutableArea)
-            defaultImmSize += size;
         // It looks as though the mutable size generally gets
         // overestimated while the immutable size is correct.
         if (space->isMutable)
@@ -224,9 +230,12 @@ void CopyScan::initialise()
             sizeMut.ScanAddressesInRegion(space->upperAllocPtr, space->top);
             defaultNoOverSize += sizeMut.noOverSize / 4;
             defaultMutSize += sizeMut.mutSize / 4;
+            // A mutable local space can also contain immutable objects.
+            if (singleImmutableArea)
+                defaultImmSize += size - sizeMut.mutableWords;
         }
-        else if (!singleImmutableArea)
-            defaultImmSize += size/2;
+        else
+            defaultImmSize += singleImmutableArea ? size : size/2;
     }
     for (std::vector<CodeSpace *>::iterator i = gMem.cSpaces.begin(); i < gMem.cSpaces.end(); i++)
     {
