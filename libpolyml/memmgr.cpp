@@ -898,19 +898,32 @@ PermanentMemSpace *MemMgr::SpaceForIndex(unsigned index, ModuleId modId)
     return i == spaceIndex.end() ? NULL : i->second;
 }
 
+bool MemMgr::HasModuleSpaces(ModuleId modId) const
+{
+    if (!spaceIndexComplete)
+    {
+        for (std::vector<PermanentMemSpace*>::const_iterator i = pSpaces.begin(); i < pSpaces.end(); i++)
+            if ((*i)->moduleIdentifier == modId) return true;
+        return false;
+    }
+    return moduleSpaceCount.count(ModuleKey(modId)) != 0;
+}
+
 // Add a space to pSpaces and its index.  The index holds the first space with a key, as a
 // search of pSpaces in order would find.  Only adding to pSpaces can fail: if the index
-// can't take the space, SpaceForIndex searches pSpaces from then on.
+// can't take the space, both lookups search pSpaces from then on.
 void MemMgr::AddPermanentSpace(PermanentMemSpace *space)
 {
     pSpaces.push_back(space);
     if (!spaceIndexComplete) return;
     try {
         spaceIndex.emplace(KeyFor(space), space);
+        moduleSpaceCount[ModuleKey(space->moduleIdentifier)]++;
     }
     catch (std::bad_alloc&) {
         spaceIndexComplete = false;
         spaceIndex.clear();
+        moduleSpaceCount.clear();
     }
 }
 
@@ -918,6 +931,10 @@ void MemMgr::AddPermanentSpace(PermanentMemSpace *space)
 void MemMgr::RemoveFromSpaceIndex(PermanentMemSpace *space)
 {
     if (!spaceIndexComplete) return;
+    std::unordered_map<uint64_t, size_t>::iterator count = moduleSpaceCount.find(ModuleKey(space->moduleIdentifier));
+    ASSERT(count != moduleSpaceCount.end());
+    if (--count->second == 0)
+        moduleSpaceCount.erase(count);
     SpaceKey k = KeyFor(space);
     std::unordered_map<SpaceKey, PermanentMemSpace*, SpaceKeyHash>::iterator f = spaceIndex.find(k);
     if (f == spaceIndex.end() || f->second != space)
@@ -933,6 +950,7 @@ void MemMgr::RemoveFromSpaceIndex(PermanentMemSpace *space)
             catch (std::bad_alloc&) {
                 spaceIndexComplete = false;
                 spaceIndex.clear();
+                moduleSpaceCount.clear();
             }
             break;
         }

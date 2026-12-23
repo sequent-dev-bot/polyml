@@ -160,6 +160,12 @@ public:
     struct _moduleId modId;
 };
 
+inline uint64_t ModuleKey(ModuleId m)
+{
+    struct _moduleId id = m;
+    return (uint64_t)id.modA << 32 | id.modB;
+}
+
 
 // Permanent memory space.  Either linked into the executable program or
 // loaded from a saved state file or module.
@@ -379,6 +385,7 @@ public:
 #endif
 
     PermanentMemSpace *SpaceForIndex(unsigned index, ModuleId modId); // Return the space for a given index
+    bool HasModuleSpaces(ModuleId modId) const;
 private:
     // Index of pSpaces by (module, index), kept in step with pSpaces, for SpaceForIndex.
     struct SpaceKey {
@@ -390,7 +397,8 @@ private:
         { return (size_t)(((uint64_t)k.modA << 32 | k.modB) * 0x9E3779B97F4A7C15ull) ^ k.index; }
     };
     std::unordered_map<SpaceKey, PermanentMemSpace*, SpaceKeyHash> spaceIndex;
-    // False once an update of spaceIndex has failed: SpaceForIndex then searches pSpaces.
+    std::unordered_map<uint64_t, size_t> moduleSpaceCount;
+    // False once an index update has failed: both lookups then search pSpaces.
     bool spaceIndexComplete;
     static SpaceKey KeyFor(PermanentMemSpace *space)
     { struct _moduleId m = space->moduleIdentifier; SpaceKey k = { m.modA, m.modB, space->index }; return k; }
