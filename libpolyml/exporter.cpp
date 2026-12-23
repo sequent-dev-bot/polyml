@@ -176,13 +176,15 @@ void CopyScan::initialise()
             // Include this if we're exporting (hierarchy=0) or if we're saving a state
             // and will include this in the new state.
             size_t size = (space->top-space->bottom)/4;
+            if (singleImmutableArea && !space->isCode)
+                defaultImmSize += space->topPointer - space->bottom;
             if (space->noOverwrite)
                 defaultNoOverSize += size;
             else if (space->isMutable)
                 defaultMutSize += size;
             else if (space->isCode)
                 defaultCodeSize += size;
-            else
+            else if (!singleImmutableArea)
                 defaultImmSize += size;
             if (space->isWriteProtected)
             {
@@ -210,6 +212,9 @@ void CopyScan::initialise()
     {
         LocalMemSpace *space = *i;
         uintptr_t size = space->allocatedSpace();
+        // Immutable objects can also be allocated in a mutable local space.
+        if (singleImmutableArea)
+            defaultImmSize += size;
         // It looks as though the mutable size generally gets
         // overestimated while the immutable size is correct.
         if (space->isMutable)
@@ -220,7 +225,7 @@ void CopyScan::initialise()
             defaultNoOverSize += sizeMut.noOverSize / 4;
             defaultMutSize += sizeMut.mutSize / 4;
         }
-        else
+        else if (!singleImmutableArea)
             defaultImmSize += size/2;
     }
     for (std::vector<CodeSpace *>::iterator i = gMem.cSpaces.begin(); i < gMem.cSpaces.end(); i++)
@@ -247,8 +252,12 @@ void CopyScan::initialise()
     }
     else if (singleImmutableArea)
     {
-        // A module whose immutable data fits one segment can be mapped from its file:
-        // allow that segment to be large (8MB to 512MB).
+        // Bound the copied immutable data by the occupied source words so a module
+        // that fits one segment can be mapped from its file.
+#ifdef POLYML32IN64
+        // Allow a leading alignment word and missing end padding in source regions.
+        defaultImmSize += 1 + gMem.pSpaces.size() + 2 * gMem.lSpaces.size();
+#endif
         if (defaultMutSize < 1024) defaultMutSize = 1024;
         if (defaultImmSize < 1024 * 1024) defaultImmSize = 1024 * 1024;
         if (defaultCodeSize < 4096) defaultCodeSize = 4096;
